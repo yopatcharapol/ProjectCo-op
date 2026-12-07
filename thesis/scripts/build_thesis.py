@@ -486,6 +486,7 @@ def configure_base_styles(doc: Document) -> None:
         st.font.name = FONT_NAME
         st.font.size = Pt(pt_size)
         st.font.bold = is_bold
+        st.font.italic = False
         st.font.color.rgb = RGBColor.from_string(COLOR_BLACK)
         st.paragraph_format.alignment = align
         st.paragraph_format.space_before = Pt(0)
@@ -498,6 +499,10 @@ def configure_base_styles(doc: Document) -> None:
             hrPr.insert(0, hrFonts)
         for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
             hrFonts.set(qn(attr), FONT_NAME)
+        for tag in ("w:i", "w:iCs"):
+            old_i = hrPr.find(qn(tag))
+            if old_i is not None:
+                hrPr.remove(old_i)
         for tag in ("w:sz", "w:szCs"):
             el = hrPr.find(qn(tag))
             if el is None:
@@ -512,6 +517,7 @@ def configure_base_styles(doc: Document) -> None:
 TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$")
 CHAPTER_RE = re.compile(r"^#\s+(บทที่\s+\d+)\s*\|\s*(.+)$")
 NUM_ITEM_RE = re.compile(r"^(\d+\.\d+(?:\.\d+){1,2})\s+(.+)$")
+SIMPLE_NUM_RE = re.compile(r"^(\d+\.)\s+(.+)$")
 CAPTION_TABLE_RE = re.compile(r"^\*\*(ตารางที่\s+[\d\.]+)\*\*\s*(.+)$")
 FIGURE_RE = re.compile(r"^!\[(รูปที่\s+[\d\.]+)\s+([^\]]+)\]\(([^)]+)\)$")
 
@@ -752,6 +758,8 @@ def render_markdown_to_doc(
 
                 col_count = len(header_cells)
                 col_widths_cm = compute_table_col_widths_cm(header_cells, data_rows, aligns)
+                tbl_font_pt = 14.0 if col_count >= 6 else 16.0
+                cell_lr_dxa = 60 if col_count >= 6 else 100
                 table = doc.add_table(rows=1 + len(data_rows), cols=col_count)
                 table.alignment = WD_TABLE_ALIGNMENT.CENTER
                 table.autofit = False
@@ -766,12 +774,13 @@ def render_markdown_to_doc(
                     cell = hdr_row.cells[c_idx]
                     cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
                     set_cell_shading(cell, "E6E6E6")
-                    set_cell_margins(cell)
+                    set_cell_margins(cell, left_dxa=cell_lr_dxa, right_dxa=cell_lr_dxa)
                     cp = cell.paragraphs[0]
                     cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     cp.paragraph_format.space_before = Pt(0)
                     cp.paragraph_format.space_after = Pt(0)
-                    add_inline_runs(cp, htext, size_pt=16.0, base_bold=True)
+                    cp.paragraph_format.keep_with_next = True
+                    add_inline_runs(cp, htext, size_pt=tbl_font_pt, base_bold=True)
 
                 # Body rows
                 for r_idx, row_data in enumerate(data_rows):
@@ -781,7 +790,7 @@ def render_markdown_to_doc(
                         val = row_data[c_idx] if c_idx < len(row_data) else ""
                         cell = row.cells[c_idx]
                         cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
-                        set_cell_margins(cell)
+                        set_cell_margins(cell, left_dxa=cell_lr_dxa, right_dxa=cell_lr_dxa)
                         cp = cell.paragraphs[0]
                         al = aligns[c_idx] if c_idx < len(aligns) else "left"
                         if al == "center":
@@ -792,7 +801,7 @@ def render_markdown_to_doc(
                             cp.alignment = WD_ALIGN_PARAGRAPH.LEFT
                         cp.paragraph_format.space_before = Pt(0)
                         cp.paragraph_format.space_after = Pt(0)
-                        add_inline_runs(cp, val, size_pt=16.0, base_bold=False)
+                        add_inline_runs(cp, val, size_pt=tbl_font_pt, base_bold=False)
 
                 # Small spacing after table
                 sp = doc.add_paragraph()
@@ -878,6 +887,27 @@ def render_markdown_to_doc(
                 i += 1
                 continue
 
+            # Simple numbered list item ("1. ...", "2. ...")
+            m_snum = SIMPLE_NUM_RE.match(line.strip())
+            if m_snum:
+                num_str, body = m_snum.group(1), m_snum.group(2)
+                p = doc.add_paragraph()
+                tab_cm = Cm(1.30)
+                p.paragraph_format.left_indent = tab_cm
+                p.paragraph_format.first_line_indent = Cm(-0.67)
+                p.paragraph_format.tab_stops.add_tab_stop(tab_cm, WD_TAB_ALIGNMENT.LEFT)
+                p.paragraph_format.space_before = Pt(0)
+                p.paragraph_format.space_after = Pt(0)
+                set_paragraph_alignment_thai_distribute(p)
+                r_num = p.add_run(num_str)
+                set_run_font(r_num, size_pt=16.0, bold=False)
+                r_tab = p.add_run()
+                r_tab.add_tab()
+                set_run_font(r_tab, size_pt=16.0, bold=False)
+                add_inline_runs(p, body, size_pt=16.0)
+                i += 1
+                continue
+
             # Regular paragraph (merge consecutive plain lines into one paragraph)
             para_lines = [line.strip()]
             i += 1
@@ -889,6 +919,7 @@ def render_markdown_to_doc(
                     or nxt.lstrip().startswith(("#", ">", "|", "<!--", "!["))
                     or re.match(r"^\s*[-*]\s+", nxt)
                     or NUM_ITEM_RE.match(nxt.strip())
+                    or SIMPLE_NUM_RE.match(nxt.strip())
                     or CAPTION_TABLE_RE.match(nxt.strip())
                 ):
                     break
